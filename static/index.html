@@ -1,0 +1,1023 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Colab LLM Workbench — 本地算力与统一 OpenAI 网关</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235b8cff' stroke-width='2'%3E%3Cpath d='M12 2L2 7l10 5 10-5-10-5z'/%3E%3Cpath d='M2 17l10 5 10-5'/%3E%3Cpath d='M2 12l10 5 10-5'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Dashboard Header & Resource Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+            <path d="M2 17l10 5 10-5"/>
+            <path d="M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Colab LLM Workbench</h1>
+          <p class="subtitle">Google Colab CLI 封装 · vLLM / Ollama 一键部署 · Hermes 统一 OpenAI 网关</p>
+        </div>
+      </div>
+
+      <div class="resource-bar">
+        <div class="metric-pill">
+          <span class="metric-label">算力余额</span>
+          <strong id="metric-balance">-- CU</strong>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label">消耗速率</span>
+          <strong id="metric-rate">-- /hr</strong>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label">活跃实例</span>
+          <strong id="metric-active-count">0</strong>
+        </div>
+        <div class="metric-pill metric-gateway">
+          <span class="metric-label">统一网关目标</span>
+          <strong id="metric-gateway-target">未设置</strong>
+        </div>
+        <div id="metric-lan-pill" class="metric-pill metric-lan">
+          <span id="header-lan-label" class="metric-label">LAN 访问地址</span>
+          <div class="metric-lan-row">
+            <code id="header-lan-url">检测中...</code>
+            <button id="btn-copy-header-lan" type="button" class="btn btn-ghost btn-xs" title="复制局域网访问地址">复制</button>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-refresh-all" class="btn btn-secondary" title="刷新 Colab 算力与会话状态">
+            刷新资源
+          </button>
+          <button id="btn-open-settings" class="btn btn-ghost" title="配置 HF_TOKEN / 企微通知 / 镜像 / 网关密钥">
+            设置
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Primary Tab Navigation -->
+    <nav class="tab-nav" role="tablist">
+      <button class="tab-btn active" data-tab="sessions" role="tab">
+        1. 运行时与会话
+        <span id="badge-sessions-count" class="tab-badge">0</span>
+      </button>
+      <button class="tab-btn" data-tab="deploy" role="tab">
+        2. 模型部署
+        <span id="badge-uncensored-count" class="tab-badge">无审查</span>
+      </button>
+      <button class="tab-btn" data-tab="integration" role="tab">
+        3. Hermes 与接入配置
+      </button>
+      <button class="tab-btn" data-tab="playground" role="tab">
+        4. API 调试台
+      </button>
+    </nav>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- ================= TAB 1: SESSIONS & PROVISION ================= -->
+      <section id="tab-sessions" class="tab-panel active">
+        <div class="grid-two-col">
+          <!-- Left: Active Sessions -->
+          <div class="card card-wide">
+            <div class="card-header">
+              <div>
+                <h2>活跃 Colab 会话</h2>
+                <p class="muted">管理正在计费的云端运行时、SSH 隧道与统一网关路由目标</p>
+              </div>
+              <div class="card-header-actions">
+                <button id="btn-stop-all" class="btn btn-danger-outline btn-sm hidden">
+                  停止全部会话
+                </button>
+                <button id="btn-refresh-sessions" class="btn btn-secondary btn-sm">
+                  刷新列表
+                </button>
+              </div>
+            </div>
+
+            <div id="sessions-list" class="sessions-list">
+              <div class="empty-state">正在加载 Colab 会话列表...</div>
+            </div>
+
+            <div id="stale-deployments-wrap" class="stale-wrap hidden">
+              <div class="stale-header">
+                <h3>历史本地记录（云端会话已释放）</h3>
+              </div>
+              <div id="stale-deployments-list" class="stale-list"></div>
+            </div>
+          </div>
+
+          <!-- Right: Provision Runtime Form -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>创建新运行时</h2>
+                <p class="muted">通过官方 <code>colab new</code> 申请 CPU / GPU / TPU 实例</p>
+              </div>
+            </div>
+
+            <form id="form-provision" class="form-stack">
+              <div class="form-group">
+                <label for="prov-session-name">会话名称 (<code>-s</code>)</label>
+                <div class="input-with-btn">
+                  <input id="prov-session-name" type="text" placeholder="llm-a1b2c3" required />
+                  <button type="button" id="btn-gen-session-name" class="btn btn-ghost btn-sm">随机生成</button>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label>选择加速器</label>
+                <div id="prov-accelerator-grid" class="accel-grid"></div>
+                <p id="prov-accel-note" class="hint-text"></p>
+              </div>
+
+              <div class="form-group checkbox-row">
+                <label class="switch-label">
+                  <input id="prov-high-mem" type="checkbox" />
+                  <span>高内存机形 (<code>--high-mem</code>)</span>
+                </label>
+                <span id="prov-high-mem-hint" class="muted small"></span>
+              </div>
+
+              <!-- Smart GPU Hunting & Fallback Policy -->
+              <div class="subpanel hunt-policy-panel">
+                <div class="subpanel-head-row">
+                  <span class="subpanel-title">算力紧张自动抢卡策略</span>
+                  <div class="subpanel-head-badges">
+                    <button type="button" id="prov-wecom-badge" class="badge badge-notify hidden" title="点击管理企业微信通知设置">🔔 已开启企微提醒</button>
+                    <span id="prov-policy-badge" class="badge badge-ok">自动抢卡已开启</span>
+                  </div>
+                </div>
+
+                <div class="hunt-policy-row">
+                  <label class="switch-label">
+                    <input id="prov-auto-retry" type="checkbox" checked />
+                    <span>获取不到时自动持续抢卡</span>
+                  </label>
+                  <select id="prov-max-wait" class="select-sm" aria-label="最长等待时长">
+                    <option value="5">5 分钟</option>
+                    <option value="15" selected>15 分钟</option>
+                    <option value="30">30 分钟</option>
+                    <option value="60">60 分钟</option>
+                    <option value="0">持续直到手动取消</option>
+                  </select>
+                </div>
+
+                <div class="hunt-toggle-grid">
+                  <label class="switch-label small">
+                    <input id="prov-drop-high-mem" type="checkbox" checked />
+                    <span>自动尝试取消 High-RAM 降级</span>
+                  </label>
+                  <label class="switch-label small">
+                    <input id="prov-reuse-idle" type="checkbox" />
+                    <span>优先复用已有空闲 / 网页端匹配显卡</span>
+                  </label>
+                </div>
+
+                <div id="prov-fallback-section" class="fallback-editor">
+                  <div class="fallback-head">
+                    <span class="filter-label">备选显卡降级链</span>
+                    <div class="filter-pills">
+                      <button type="button" id="btn-prov-fallback-smart" class="pill-btn active">允许智能降级</button>
+                      <button type="button" id="btn-prov-fallback-strict" class="pill-btn">仅死磕当前显卡（不降级）</button>
+                    </div>
+                  </div>
+                  <div id="prov-fallback-chips" class="fallback-chips"></div>
+                  <p id="prov-fallback-preview" class="hint-text"></p>
+                </div>
+              </div>
+
+              <div class="billing-box">
+                <label class="checkbox-confirm">
+                  <input id="prov-confirm-billing" type="checkbox" />
+                  <span>
+                    我确认申请该运行时会消耗 Google Colab 算力单元 (Compute Units)，使用完毕后会点击
+                    <strong>停止并释放</strong> 避免持续计费。
+                  </span>
+                </label>
+              </div>
+
+              <button type="submit" id="btn-provision-submit" class="btn btn-primary btn-full">
+                开始智能申请 / 抢卡
+              </button>
+            </form>
+
+            <!-- Live GPU Hunting Status Card -->
+            <div id="prov-hunt-card" class="hunt-status-card hidden">
+              <div class="hunt-status-head">
+                <div class="hunt-title-wrap">
+                  <span id="prov-hunt-pulse" class="hunt-pulse"></span>
+                  <div>
+                    <strong id="prov-hunt-title">正在智能抢卡...</strong>
+                    <div id="prov-hunt-subtitle" class="muted small">准备中...</div>
+                  </div>
+                </div>
+                <div class="hunt-head-actions">
+                  <span id="prov-hunt-badge" class="badge badge-warn">抢卡中</span>
+                  <button type="button" id="btn-prov-hunt-cancel" class="btn btn-danger btn-sm">停止抢卡</button>
+                  <button type="button" id="btn-prov-hunt-close" class="btn btn-ghost btn-xs hidden">收起</button>
+                </div>
+              </div>
+
+              <div id="prov-hunt-result-banner" class="hunt-result-banner hidden"></div>
+
+              <div class="hunt-metrics-grid">
+                <div class="hunt-metric">
+                  <span>轮次 / 尝试</span>
+                  <strong id="prov-hunt-attempts">第 0 轮 · 0 次</strong>
+                </div>
+                <div class="hunt-metric">
+                  <span>当前尝试规格</span>
+                  <strong id="prov-hunt-candidate">--</strong>
+                </div>
+                <div class="hunt-metric">
+                  <span>下次重试倒计时</span>
+                  <strong id="prov-hunt-countdown">--</strong>
+                </div>
+                <div class="hunt-metric">
+                  <span>已等待时长</span>
+                  <strong id="prov-hunt-elapsed">00:00</strong>
+                </div>
+              </div>
+
+              <div id="prov-hunt-last-error" class="hunt-last-error hidden"></div>
+
+              <div class="terminal-wrap hunt-terminal-wrap">
+                <div class="terminal-bar">
+                  <span>实时抢卡日志 (SSE)</span>
+                </div>
+                <pre id="prov-hunt-logs" class="terminal-output hunt-logs-output"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= TAB 2: ONE-CLICK DEPLOY ================= -->
+      <section id="tab-deploy" class="tab-panel">
+        <!-- Prominent Visual Uncensored Model Showcase / Picker -->
+        <div class="card catalog-showcase">
+          <div class="card-header catalog-header">
+            <div>
+              <div class="catalog-title-row">
+                <h2>无审查 / Abliterated 模型精选库</h2>
+                <span id="catalog-match-count" class="match-counter">加载中...</span>
+              </div>
+              <p class="muted">优先展示已验证的 Abliterated 消融、无拒绝微调与中立对齐开源模型，一键自动匹配推荐 GPU、引擎与 Hermes 工具调用参数</p>
+            </div>
+            <div class="card-header-actions">
+              <button type="button" id="btn-reset-catalog-filters" class="btn btn-ghost btn-sm hidden">
+                重置筛选
+              </button>
+              <button type="button" id="btn-toggle-hf-drawer" class="btn btn-secondary btn-sm">
+                🔍 HuggingFace 在线搜无审查模型
+              </button>
+            </div>
+          </div>
+
+          <!-- Integrated HuggingFace Live Uncensored Search Drawer/Panel -->
+          <div id="hf-search-panel" class="hf-search-panel hidden">
+            <div class="hf-panel-head">
+              <div>
+                <strong>HuggingFace 在线搜索无审查模型</strong>
+                <span class="muted small">按下载量排序 · 自动识别 GGUF（匹配实际可用量化标签 <code>hf.co/...:&lt;quant&gt;</code>）与 Safetensors（vLLM）</span>
+              </div>
+              <button type="button" id="btn-close-hf-drawer" class="btn btn-ghost btn-xs">收起 ✕</button>
+            </div>
+
+            <form id="form-hf-search" class="hf-search-form">
+              <div class="hf-search-row">
+                <input
+                  id="hf-search-input"
+                  type="text"
+                  placeholder="输入关键词，例如 DeepSeek、Qwen3、Llama、Mistral、Gemma..."
+                />
+                <button type="submit" id="btn-hf-search-submit" class="btn btn-primary btn-sm">
+                  搜索 HF
+                </button>
+              </div>
+              <div class="hf-search-controls">
+                <div class="hf-quick-chips" id="hf-quick-chips">
+                  <span class="filter-label">热搜：</span>
+                  <button type="button" class="chip-btn" data-hf-query="DeepSeek">DeepSeek</button>
+                  <button type="button" class="chip-btn" data-hf-query="Qwen3">Qwen3</button>
+                  <button type="button" class="chip-btn" data-hf-query="Llama">Llama</button>
+                  <button type="button" class="chip-btn" data-hf-query="Mistral">Mistral</button>
+                  <button type="button" class="chip-btn" data-hf-query="Gemma">Gemma</button>
+                </div>
+                <div class="hf-control-right">
+                  <div class="filter-pills" id="hf-format-pills">
+                    <button type="button" class="pill-btn active" data-hf-format="all">全部格式</button>
+                    <button type="button" class="pill-btn" data-hf-format="gguf">GGUF (Ollama)</button>
+                    <button type="button" class="pill-btn" data-hf-format="safetensors">Safetensors (vLLM)</button>
+                  </div>
+                  <label class="switch-label small">
+                    <input id="hf-uncensored-only" type="checkbox" checked />
+                    <span>自动偏向无审查 (abliterated)</span>
+                  </label>
+                </div>
+              </div>
+            </form>
+
+            <div id="hf-search-status" class="hf-search-status muted small">
+              输入关键词或点击热搜标签，从 HuggingFace 实时检索最新无审查模型。
+            </div>
+            <div id="hf-search-results" class="hf-results-grid"></div>
+          </div>
+
+          <!-- Multi-Axis Filter Bar -->
+          <div class="catalog-filter-bar">
+            <div class="filter-row filter-row-primary">
+              <div id="filter-type-pills" class="filter-pills"></div>
+              <div class="filter-search-tools">
+                <button type="button" id="filter-hermes-only" class="pill-btn pill-hermes" aria-pressed="false">
+                  ⚡ 仅看 Hermes 推荐
+                </button>
+                <input
+                  id="filter-search-input"
+                  type="text"
+                  class="catalog-search-input"
+                  placeholder="筛选名称 / Model ID / 能力标签..."
+                />
+              </div>
+            </div>
+
+            <div class="filter-row filter-row-secondary">
+              <div class="filter-group">
+                <span class="filter-label">家族</span>
+                <div id="filter-family-pills" class="filter-pills"></div>
+              </div>
+              <div class="filter-group">
+                <span class="filter-label">显卡</span>
+                <div id="filter-gpu-pills" class="filter-pills"></div>
+              </div>
+              <div class="filter-group">
+                <span class="filter-label">引擎</span>
+                <div id="filter-engine-pills" class="filter-pills"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Scannable Model Cards Grid -->
+          <div id="model-preset-grid" class="catalog-cards-grid">
+            <div class="empty-state">正在加载模型目录...</div>
+          </div>
+        </div>
+
+        <div class="deploy-layout">
+          <!-- Left: Deploy Configurator -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>部署执行与算力配置</h2>
+                <p class="muted">自动完成环境检查 → 引擎安装 → 模型下载启动 → SSH 隧道 → API 校验</p>
+              </div>
+            </div>
+
+            <form id="form-deploy" class="form-stack">
+              <!-- Mode Selector -->
+              <div class="segmented-control" id="deploy-mode-toggle">
+                <button type="button" class="seg-btn active" data-mode="existing">
+                  部署到已有会话
+                </button>
+                <button type="button" class="seg-btn" data-mode="provision_and_deploy">
+                  一键创建 + 部署 + 隧道
+                </button>
+              </div>
+
+              <!-- Existing Session Picker -->
+              <div id="deploy-existing-fields" class="form-group">
+                <label for="deploy-session-select">目标活跃会话（支持直接选用 Colab 网页端未接管实例）</label>
+                <select id="deploy-session-select">
+                  <option value="">-- 请先创建或选择活跃会话 --</option>
+                </select>
+                <p id="deploy-adopt-hint" class="hint-text adopt-deploy-hint hidden">
+                  ⚡ 所选为 Colab 网页端未接管实例：点击「开始一键部署」后将自动先执行「接管网页端实例」，再无缝部署模型与 SSH 隧道。
+                </p>
+              </div>
+
+              <!-- Provision + Deploy Fields -->
+              <div id="deploy-provision-fields" class="subpanel hidden">
+                <div class="form-row-2">
+                  <div class="form-group">
+                    <label for="deploy-new-session-name">新会话名称</label>
+                    <input id="deploy-new-session-name" type="text" placeholder="留空自动生成 (如 deepseek-r1-32b-l4)" />
+                  </div>
+                  <div class="form-group">
+                    <label for="deploy-new-accel">推荐加速器 (选模型自动同步)</label>
+                    <select id="deploy-new-accel"></select>
+                  </div>
+                </div>
+                <div class="form-group checkbox-row">
+                  <label class="switch-label">
+                    <input id="deploy-new-high-mem" type="checkbox" />
+                    <span>请求高内存 (<code>--high-mem</code>)</span>
+                  </label>
+                  <span id="deploy-new-high-mem-hint" class="muted small"></span>
+                </div>
+
+                <!-- Compact GPU Hunting Controls for Provision + Deploy -->
+                <div class="hunt-policy-compact">
+                  <div class="hunt-policy-row">
+                    <label class="switch-label">
+                      <input id="deploy-auto-retry" type="checkbox" checked />
+                      <span><strong>算力紧张自动抢卡</strong>（失败自动重试与降级）</span>
+                    </label>
+                    <div class="subpanel-head-badges">
+                      <button type="button" id="deploy-wecom-badge" class="badge badge-notify hidden" title="点击管理企业微信通知设置">🔔 已开启企微提醒</button>
+                      <select id="deploy-max-wait" class="select-sm" aria-label="部署抢卡最长等待时长">
+                        <option value="5">5 分钟</option>
+                        <option value="15" selected>15 分钟</option>
+                        <option value="30">30 分钟</option>
+                        <option value="60">60 分钟</option>
+                        <option value="0">持续直到手动取消</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="hunt-toggle-grid">
+                    <label class="switch-label small">
+                      <input id="deploy-drop-high-mem" type="checkbox" checked />
+                      <span>自动取消 High-RAM 降级</span>
+                    </label>
+                    <label class="switch-label small">
+                      <input id="deploy-reuse-idle" type="checkbox" />
+                      <span>优先复用已有空闲/网页端匹配显卡</span>
+                    </label>
+                  </div>
+                  <div id="deploy-fallback-section" class="fallback-editor">
+                    <div class="fallback-head">
+                      <span class="filter-label">备选降级链</span>
+                      <div class="filter-pills">
+                        <button type="button" id="btn-deploy-fallback-smart" class="pill-btn active">允许智能降级</button>
+                        <button type="button" id="btn-deploy-fallback-strict" class="pill-btn">仅死磕当前显卡</button>
+                      </div>
+                    </div>
+                    <div id="deploy-fallback-chips" class="fallback-chips"></div>
+                    <p id="deploy-fallback-preview" class="hint-text"></p>
+                  </div>
+                </div>
+
+                <div class="billing-box">
+                  <label class="checkbox-confirm">
+                    <input id="deploy-confirm-billing" type="checkbox" />
+                    <span>我确认自动创建新 Colab 运行时会消耗算力单元 (Compute Units)。</span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Compact Selected Model Summary Bar (Right Above Deploy Action Button) -->
+              <div id="selected-model-summary" class="selected-summary-bar">
+                <div class="summary-bar-empty">
+                  尚未选择预设模型。请在上方点击任意模型卡片的 <strong>「选用此模型」</strong>，或展开下方高级参数手动输入模型 ID。
+                </div>
+              </div>
+
+              <!-- Common Deploy Options -->
+              <div class="form-row-2">
+                <label class="switch-label">
+                  <input id="deploy-set-active" type="checkbox" checked />
+                  <span>部署完成后设为统一网关目标</span>
+                </label>
+                <label class="switch-label">
+                  <input id="deploy-force-ssh" type="checkbox" />
+                  <span>SSH 强制重连 (<code>--force</code> 恢复 429)</span>
+                </label>
+              </div>
+
+              <div class="button-row">
+                <button type="submit" id="btn-start-deploy" class="btn btn-primary btn-deploy-main">
+                  开始一键部署
+                </button>
+                <button type="button" id="btn-preview-script" class="btn btn-secondary">
+                  预览脚本
+                </button>
+                <button type="button" id="btn-cancel-deploy" class="btn btn-danger-outline hidden">
+                  取消任务
+                </button>
+              </div>
+
+              <!-- Collapsible Advanced Engine & Model Parameters -->
+              <details id="deploy-advanced-details" class="advanced-details">
+                <summary class="advanced-summary">
+                  <span>高级引擎与模型参数（自定义模型 ID / 端口 / vLLM 量化与解析器）</span>
+                  <span id="advanced-summary-hint" class="muted small">自动随模型预设填充</span>
+                </summary>
+
+                <div class="advanced-body form-stack">
+                  <!-- Engine Selector -->
+                  <div class="form-group">
+                    <label>推理引擎</label>
+                    <div class="segmented-control" id="deploy-engine-toggle">
+                      <button type="button" class="seg-btn active" data-engine="vllm">
+                        vLLM（GPU 推荐 · 工具调用强）
+                      </button>
+                      <button type="button" class="seg-btn" data-engine="ollama">
+                        Ollama（部署快 · GGUF 省显存）
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Model ID & Ports -->
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="deploy-model-id">模型 ID / Ollama Tag</label>
+                      <input id="deploy-model-id" type="text" placeholder="如 huihui-ai/Huihui-Qwen3.8-27B-abliterated 或 hf.co/...:Q4_K_M" />
+                    </div>
+                    <div class="form-group">
+                      <label for="deploy-served-name">对外模型名 (可选)</label>
+                      <input id="deploy-served-name" type="text" placeholder="留空默认使用模型 ID" />
+                    </div>
+                  </div>
+
+                  <div class="form-row-2">
+                    <div class="form-group">
+                      <label for="deploy-remote-port">远端服务端口</label>
+                      <input id="deploy-remote-port" type="number" min="1024" max="65535" value="8000" />
+                    </div>
+                    <div class="form-group">
+                      <label for="deploy-local-port">本地隧道端口（留空自动分配）</label>
+                      <input id="deploy-local-port" type="number" min="1024" max="65535" placeholder="自动 (18000+)" />
+                    </div>
+                  </div>
+
+                  <!-- vLLM Specific Options -->
+                  <div id="vllm-options-panel" class="subpanel">
+                    <div class="subpanel-title">vLLM 高级参数</div>
+                    <div class="form-row-2">
+                      <div class="form-group checkbox-row">
+                        <label class="switch-label">
+                          <input id="vllm-auto-tool" type="checkbox" checked />
+                          <span><code>--enable-auto-tool-choice</code></span>
+                        </label>
+                      </div>
+                      <div class="form-group">
+                        <label for="vllm-tool-parser"><code>--tool-call-parser</code></label>
+                        <select id="vllm-tool-parser">
+                          <option value="hermes">hermes (Qwen / DeepSeek / Nous)</option>
+                          <option value="openai">openai (gpt-oss)</option>
+                          <option value="llama3_json">llama3_json (Llama 3.1+)</option>
+                          <option value="mistral">mistral (Mistral)</option>
+                          <option value="qwen3_xml">qwen3_xml</option>
+                          <option value="deepseek_r1">deepseek_r1</option>
+                          <option value="">不启用</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="form-row-3">
+                      <div class="form-group">
+                        <label for="vllm-max-len"><code>--max-model-len</code></label>
+                        <input id="vllm-max-len" type="number" min="512" step="512" placeholder="例如 16384" value="16384" />
+                      </div>
+                      <div class="form-group">
+                        <label for="vllm-gpu-util"><code>--gpu-memory-utilization</code></label>
+                        <input id="vllm-gpu-util" type="number" min="0.2" max="0.99" step="0.01" value="0.90" />
+                      </div>
+                      <div class="form-group">
+                        <label for="vllm-quantization"><code>--quantization</code></label>
+                        <select id="vllm-quantization">
+                          <option value="">无 (默认 / 自动)</option>
+                          <option value="awq">awq</option>
+                          <option value="gptq">gptq</option>
+                          <option value="fp8">fp8</option>
+                          <option value="mxfp4">mxfp4</option>
+                          <option value="bitsandbytes">bitsandbytes</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="form-row-2">
+                      <div class="form-group">
+                        <label for="vllm-dtype"><code>--dtype</code></label>
+                        <select id="vllm-dtype">
+                          <option value="auto">auto</option>
+                          <option value="half">half (T4 推荐)</option>
+                          <option value="bfloat16">bfloat16 (L4/A100/H100)</option>
+                        </select>
+                      </div>
+                      <div class="form-group">
+                        <label for="vllm-extra-args">额外启动参数 (Extra Args)</label>
+                        <input id="vllm-extra-args" type="text" placeholder="如 --enforce-eager --trust-remote-code" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </details>
+            </form>
+          </div>
+
+          <!-- Right: Live Pipeline & SSE Logs -->
+          <div class="card card-sticky">
+            <div class="card-header">
+              <div>
+                <h2>部署流水线与实时日志</h2>
+                <p id="deploy-job-meta" class="muted">等待启动部署任务...</p>
+              </div>
+              <div class="card-header-actions">
+                <select id="deploy-job-history" class="select-sm" title="切换历史部署任务">
+                  <option value="">暂无历史任务</option>
+                </select>
+              </div>
+            </div>
+
+            <ol id="pipeline-steps" class="pipeline-steps">
+              <li class="step-item pending"><span class="step-dot"></span><span>1. 准备 Colab 运行时</span></li>
+              <li class="step-item pending"><span class="step-dot"></span><span>2. 检查 GPU 与环境 (nvidia-smi)</span></li>
+              <li class="step-item pending"><span class="step-dot"></span><span>3. 安装推理引擎</span></li>
+              <li class="step-item pending"><span class="step-dot"></span><span>4. 下载并启动模型服务</span></li>
+              <li class="step-item pending"><span class="step-dot"></span><span>5. 等待远端 /v1/models 就绪</span></li>
+              <li class="step-item pending"><span class="step-dot"></span><span>6. 建立本地 SSH 隧道</span></li>
+              <li class="step-item pending"><span class="step-dot"></span><span>7. 验证本地 API 健康状态</span></li>
+            </ol>
+
+            <div id="deploy-hunt-banner" class="deploy-hunt-banner hidden">
+              <div class="deploy-hunt-left">
+                <span class="hunt-pulse"></span>
+                <span id="deploy-hunt-status-text">正在智能抢卡...</span>
+              </div>
+              <button type="button" id="btn-deploy-hunt-cancel" class="btn btn-danger btn-xs">停止抢卡</button>
+            </div>
+
+            <div id="deploy-error-banner" class="deploy-error-banner hidden" role="alert">
+              <div class="deploy-error-title">部署失败诊断</div>
+              <pre id="deploy-error-text" class="deploy-error-text"></pre>
+            </div>
+
+            <div class="terminal-wrap">
+              <div class="terminal-bar">
+                <span>SSE Live Output</span>
+                <button type="button" id="btn-clear-log" class="btn btn-ghost btn-xs">清屏</button>
+              </div>
+              <pre id="deploy-log-output" class="terminal-output">准备就绪。选择会话与模型后点击「开始一键部署」即可查看实时流式输出。</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= TAB 3: HERMES & INTEGRATION ================= -->
+      <section id="tab-integration" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>统一 OpenAI 兼容网关（一次配置，本机 / 局域网自由切换模型与 GPU）</h2>
+              <p class="muted">将本机或局域网 / Tailscale 设备上的 Hermes、OpenAI SDK 及其他 Agent Harness 固定指向统一入口，在工作台切换 Colab 会话无需重新改配置</p>
+            </div>
+            <button id="btn-refresh-gateway" class="btn btn-secondary btn-sm">刷新配置</button>
+          </div>
+
+          <!-- LAN & Tailscale Access Strip -->
+          <div id="lan-access-banner" class="lan-access-banner">
+            <div class="lan-access-grid">
+              <div class="lan-access-item">
+                <span class="tile-label">LAN 访问地址 (Web UI)</span>
+                <div class="tile-value-row">
+                  <code id="gw-lan-web-url">检测中...</code>
+                  <button type="button" id="btn-copy-lan-web" class="btn btn-ghost btn-xs">复制</button>
+                </div>
+              </div>
+              <div class="lan-access-item">
+                <span class="tile-label">LAN 统一 OpenAI API</span>
+                <div class="tile-value-row">
+                  <code id="gw-lan-api-url">检测中...</code>
+                  <button type="button" id="btn-copy-lan-api" class="btn btn-ghost btn-xs">复制</button>
+                </div>
+              </div>
+              <div id="gw-vpn-urls-row" class="lan-access-item hidden">
+                <span class="tile-label">Tailscale / VPN 地址</span>
+                <div id="gw-vpn-urls-list" class="vpn-url-chips"></div>
+              </div>
+            </div>
+            <div id="gw-lan-security-hint" class="lan-security-hint hidden"></div>
+          </div>
+
+          <div class="gateway-summary-grid">
+            <div class="summary-tile">
+              <span class="tile-label">当前片段 OpenAI Base URL</span>
+              <div class="tile-value-row">
+                <code id="gw-base-url">http://127.0.0.1:8787/v1</code>
+                <button class="btn btn-ghost btn-xs copy-inline-btn" data-copy-target="gw-base-url">复制</button>
+              </div>
+            </div>
+            <div class="summary-tile">
+              <span class="tile-label">当前活跃会话</span>
+              <strong id="gw-active-session">未设置</strong>
+            </div>
+            <div class="summary-tile">
+              <span class="tile-label">当前活跃模型</span>
+              <code id="gw-active-model">--</code>
+            </div>
+            <div class="summary-tile">
+              <span class="tile-label">网关 API Key 校验</span>
+              <strong id="gw-auth-mode">宽松模式（接受任意非空 Key）</strong>
+            </div>
+          </div>
+
+          <!-- Direct Per-Session Ports -->
+          <div id="direct-endpoints-section" class="direct-endpoints hidden">
+            <h3>独立会话直连隧道端口 <span class="muted small">（仅监听 127.0.0.1，局域网设备请统一使用上方 /v1 网关）</span></h3>
+            <div id="direct-endpoints-list" class="direct-endpoints-list"></div>
+          </div>
+
+          <!-- Quick Origin Toggle for Copyable Snippets -->
+          <div class="snippet-origin-bar">
+            <span class="filter-label">接入片段地址切换：</span>
+            <div class="filter-pills" id="snippet-origin-toggle">
+              <button type="button" id="btn-origin-local" class="pill-btn active" data-origin-mode="local">
+                本机地址 (127.0.0.1)
+              </button>
+              <button type="button" id="btn-origin-lan" class="pill-btn" data-origin-mode="lan">
+                局域网地址 (LAN)
+              </button>
+              <button type="button" id="btn-origin-vpn" class="pill-btn hidden" data-origin-mode="vpn">
+                Tailscale 地址 (VPN)
+              </button>
+            </div>
+            <span id="snippet-origin-hint" class="muted small"></span>
+          </div>
+
+          <!-- Snippet Switcher -->
+          <div class="snippet-tabs" id="snippet-tabs">
+            <button class="snippet-tab active" data-snippet="hermes_alias_yaml">Hermes 推荐 (providers + model_aliases)</button>
+            <button class="snippet-tab" data-snippet="hermes_config_yaml">Hermes 默认模型 (config.yaml)</button>
+            <button class="snippet-tab" data-snippet="hermes_cli">Hermes CLI 命令</button>
+            <button class="snippet-tab" data-snippet="curl">cURL</button>
+            <button class="snippet-tab" data-snippet="python_sdk">OpenAI Python SDK</button>
+            <button class="snippet-tab" data-snippet="generic_env">通用 Harness 环境变量</button>
+          </div>
+
+          <div class="code-box">
+            <div class="code-box-header">
+              <span id="snippet-title">~/.hermes/config.yaml — model_aliases</span>
+              <button id="btn-copy-snippet" class="btn btn-primary btn-xs">一键复制</button>
+            </div>
+            <pre id="snippet-code" class="code-content"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= TAB 4: PLAYGROUND ================= -->
+      <section id="tab-playground" class="tab-panel">
+        <div class="grid-two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>API 调试台</h2>
+                <p class="muted">测试统一网关或指定会话的 <code>/v1/models</code> 与流式 <code>/v1/chat/completions</code></p>
+              </div>
+            </div>
+
+            <form id="form-playground" class="form-stack">
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="pg-target">目标路由</label>
+                  <select id="pg-target">
+                    <option value="">统一网关 (http://127.0.0.1:8787/v1)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="pg-api-key">API Key (可选)</label>
+                  <input id="pg-api-key" type="password" value="colab-workbench-local" placeholder="未启用密钥校验时可任意填写" />
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="pg-model">模型 ID</label>
+                <div class="input-with-btn">
+                  <input id="pg-model" list="pg-model-datalist" type="text" placeholder="点击「拉取模型」或手动输入模型名" required />
+                  <datalist id="pg-model-datalist"></datalist>
+                  <button type="button" id="btn-pg-fetch-models" class="btn btn-secondary btn-sm">拉取 /v1/models</button>
+                </div>
+                <p id="pg-models-hint" class="hint-text"></p>
+              </div>
+
+              <div class="form-group">
+                <label for="pg-system">System Prompt</label>
+                <textarea id="pg-system" rows="2">You are a concise, helpful assistant.</textarea>
+              </div>
+
+              <div class="form-group">
+                <label for="pg-prompt">User Prompt</label>
+                <textarea id="pg-prompt" rows="4" required>请用 3 句话介绍一下当前运行的模型和推理环境测试是否正常。</textarea>
+              </div>
+
+              <div class="form-row-3">
+                <div class="form-group">
+                  <label for="pg-temp">Temperature</label>
+                  <input id="pg-temp" type="number" min="0" max="2" step="0.1" value="0.7" />
+                </div>
+                <div class="form-group">
+                  <label for="pg-max-tokens">Max Tokens</label>
+                  <input id="pg-max-tokens" type="number" min="16" max="8192" step="32" value="512" />
+                </div>
+                <div class="form-group checkbox-row" style="align-self: end; padding-bottom: 8px;">
+                  <label class="switch-label">
+                    <input id="pg-stream" type="checkbox" checked />
+                    <span>SSE 流式输出</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="button-row">
+                <button type="submit" id="btn-pg-send" class="btn btn-primary">发送请求</button>
+                <button type="button" id="btn-pg-abort" class="btn btn-danger-outline hidden">中断生成</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>响应结果与性能指标</h2>
+                <p class="muted">实时统计首字延迟 (TTFT)、总耗时与 HTTP 状态码</p>
+              </div>
+            </div>
+
+            <div class="pg-metrics">
+              <div class="pg-metric">
+                <span>HTTP 状态</span>
+                <strong id="pg-stat-status">--</strong>
+              </div>
+              <div class="pg-metric">
+                <span>TTFT 首字延迟</span>
+                <strong id="pg-stat-ttft">-- ms</strong>
+              </div>
+              <div class="pg-metric">
+                <span>总耗时</span>
+                <strong id="pg-stat-total">-- ms</strong>
+              </div>
+              <div class="pg-metric">
+                <span>输出字符 / Chunks</span>
+                <strong id="pg-stat-chunks">0 / 0</strong>
+              </div>
+            </div>
+
+            <div class="pg-output-wrap">
+              <pre id="pg-response-output" class="pg-response">等待发送测试请求...</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="modal-settings" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="modal-settings"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>本地环境与密钥设置 (.env)</h3>
+        <button class="btn btn-ghost btn-xs" data-close-modal="modal-settings">✕</button>
+      </div>
+      <form id="form-settings" class="form-stack">
+        <p class="muted small">
+          配置仅保存在本项目根目录受保护的 <code>.env</code> 文件（权限 <code>0600</code>，已 gitignore），不会在日志中明文打印，也不会读取外部工具密钥。
+        </p>
+
+        <div id="settings-network-panel" class="subpanel">
+          <div class="subpanel-head-row">
+            <span class="subpanel-title">网络与 LAN 访问地址</span>
+            <span id="settings-bind-status" class="badge badge-ok">0.0.0.0</span>
+          </div>
+          <div class="net-addr-list">
+            <div class="net-addr-row">
+              <span class="muted small">本机 Web UI</span>
+              <div class="net-addr-val">
+                <code id="settings-local-url">http://127.0.0.1:8787</code>
+                <button type="button" class="btn btn-ghost btn-xs copy-inline-btn" data-copy-target="settings-local-url">复制</button>
+              </div>
+            </div>
+            <div class="net-addr-row">
+              <span class="muted small">LAN 访问地址</span>
+              <div class="net-addr-val">
+                <code id="settings-lan-url">检测中...</code>
+                <button type="button" id="btn-copy-settings-lan" class="btn btn-ghost btn-xs copy-inline-btn" data-copy-target="settings-lan-url">复制</button>
+              </div>
+            </div>
+            <div class="net-addr-row">
+              <span class="muted small">LAN 统一 API</span>
+              <div class="net-addr-val">
+                <code id="settings-lan-api-url">--</code>
+                <button type="button" id="btn-copy-settings-lan-api" class="btn btn-ghost btn-xs copy-inline-btn" data-copy-target="settings-lan-api-url">复制</button>
+              </div>
+            </div>
+            <div id="settings-vpn-urls-wrap" class="net-addr-row hidden">
+              <span class="muted small">Tailscale / VPN</span>
+              <div id="settings-vpn-urls" class="vpn-url-chips"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="set-hf-token">HuggingFace Token (<code>HF_TOKEN</code>)</label>
+          <input id="set-hf-token" type="password" placeholder="留空保持当前设置；输入新值则覆盖" autocomplete="off" />
+          <div class="label-row">
+            <span id="set-hf-token-status" class="hint-text"></span>
+            <label class="switch-label small">
+              <input id="set-clear-hf-token" type="checkbox" />
+              <span>清除已保存 Token</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="set-hf-endpoint">HuggingFace 镜像地址 (<code>HF_ENDPOINT</code>，可选)</label>
+          <input id="set-hf-endpoint" type="url" placeholder="例如 https://hf-mirror.com（留空使用官方源）" />
+        </div>
+
+        <div class="form-group">
+          <label for="set-api-key">统一网关 API Key (<code>WORKBENCH_API_KEY</code>，局域网推荐设置)</label>
+          <input id="set-api-key" type="password" placeholder="留空则不强制校验；开启局域网访问时建议设置" autocomplete="off" />
+          <div class="label-row">
+            <span id="set-api-key-status" class="hint-text"></span>
+            <label class="switch-label small">
+              <input id="set-clear-api-key" type="checkbox" />
+              <span>取消密钥限制</span>
+            </label>
+          </div>
+          <p id="settings-lan-security-hint" class="lan-security-hint compact">
+            安全提示：当服务暴露在局域网 (<code>0.0.0.0</code>) 时，设置 <code>WORKBENCH_API_KEY</code> 可有效保护 <code>/v1/*</code> 接口免受未授权调用。
+          </p>
+        </div>
+
+        <div class="form-group">
+          <label for="set-ssh-identity">自定义 SSH 私钥路径 (<code>COLAB_SSH_IDENTITY</code>，可选)</label>
+          <input id="set-ssh-identity" type="text" placeholder="留空自动使用 ~/.ssh/id_ed25519 或 id_ecdsa" />
+        </div>
+
+        <div id="settings-wecom-panel" class="subpanel wecom-settings-panel">
+          <div class="subpanel-head-row">
+            <span class="subpanel-title">企业微信机器人通知 (WeCom Webhook)</span>
+            <span id="set-wecom-badge" class="badge">未配置</span>
+          </div>
+          <div class="form-group">
+            <label for="set-wecom-webhook">Webhook 地址 (<code>WECOM_WEBHOOK_URL</code>)</label>
+            <input
+              id="set-wecom-webhook"
+              type="password"
+              placeholder="留空保持当前配置；粘贴企业微信群机器人 Webhook URL"
+              autocomplete="off"
+            />
+            <div class="label-row">
+              <span id="set-wecom-status" class="hint-text">当前未配置</span>
+              <label class="switch-label small">
+                <input id="set-clear-wecom-webhook" type="checkbox" />
+                <span>清除已保存 Webhook</span>
+              </label>
+            </div>
+          </div>
+          <div class="wecom-toggle-list">
+            <label class="switch-label small">
+              <input id="set-notify-provision-success" type="checkbox" checked />
+              <span>算力申请 / 抢卡成功时提醒</span>
+            </label>
+            <label class="switch-label small">
+              <input id="set-notify-deploy-complete" type="checkbox" checked />
+              <span>模型部署完成 / 失败时提醒</span>
+            </label>
+            <label class="switch-label small">
+              <input id="set-notify-provision-failed" type="checkbox" checked />
+              <span>抢卡超时 / 失败时提醒</span>
+            </label>
+          </div>
+          <div class="wecom-test-row">
+            <button type="button" id="btn-test-wecom" class="btn btn-secondary btn-sm">
+              🔔 发送测试提醒
+            </button>
+            <span id="set-wecom-test-feedback" class="wecom-test-feedback"></span>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-settings">取消</button>
+          <button type="submit" class="btn btn-primary">保存设置</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Generic Text / Script / Log Preview Modal -->
+  <div id="modal-viewer" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="modal-viewer"></div>
+    <div class="modal-content modal-lg">
+      <div class="modal-header">
+        <h3 id="viewer-title">详情</h3>
+        <div class="card-header-actions">
+          <button id="btn-viewer-copy" class="btn btn-secondary btn-xs">复制内容</button>
+          <button class="btn btn-ghost btn-xs" data-close-modal="modal-viewer">✕</button>
+        </div>
+      </div>
+      <pre id="viewer-body" class="terminal-output viewer-pre"></pre>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
